@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"fmt"
 	"io"
 	"net"
@@ -10,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nkeys"
 )
 
 // gatedProxy forwards TCP to target, but holds all bytes until release is closed.
@@ -115,6 +118,12 @@ func TestTLAFindingNATSD2DuplicateSolicitorAfterReAdd(t *testing.T) {
 	sa := RunServer(oa)
 	defer sa.Shutdown()
 	time.Sleep(100 * time.Millisecond) // first dial fails, solicitor sleeps
+	// Baseline without a reload: one solicitor per URL plus one for the
+	// pinned $SYS per-account route.
+	baseline := countRouteSolicitors()
+	if baseline == 0 {
+		t.Fatal("no solicitor running before reload")
+	}
 
 	without := oa.Clone()
 	without.Routes = nil
@@ -126,9 +135,57 @@ func TestTLAFindingNATSD2DuplicateSolicitorAfterReAdd(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	buf := make([]byte, 1<<20)
+	if n := countRouteSolicitors(); n > baseline {
+		t.Fatalf("solicitors for %s grew from %d to %d after remove+re-add", dead, baseline, n)
+	}
+}
+
+// countRouteSolicitors counts goroutines whose stack is in connectToRoute.
+func countRouteSolicitors() int {
+	buf := make([]byte, 1<<22)
 	buf = buf[:runtime.Stack(buf, true)]
-	if n := strings.Count(string(buf), "server.(*Server).connectToRoute("); n > 1 {
-		t.Fatalf("expected one solicitor for %s, found %d connectToRoute goroutines", dead, n)
+	n := 0
+	for _, g := range strings.Split(string(buf), "\n\n") {
+		if strings.Contains(g, "server.(*Server).connectToRoute(") {
+			n++
+		}
+	}
+	return n
+}
+
+// TLA finding NATSD-3 (specs/tla/AuthReload_spurious.cfg): reloadAuthorization
+// re-checks every entry of s.clients, including connections that have not yet
+// sent CONNECT. Those have no credentials, fail the re-check and are closed
+// with an authorization violation even though the user they are about to
+// authenticate as is unchanged by the reload.
+func TestTLAFindingNATSD3ReloadKillsHandshakingClient(t *testing.T) {
+	t.Skip("TLA finding NATSD-3: not fixed")
+	kept, _ := nkeys.CreateUser()
+	keptPub, _ := kept.PublicKey()
+	removed, _ := nkeys.CreateUser()
+	removedPub, _ := removed.PublicKey()
+	opts := DefaultOptions()
+	opts.Nkeys = []*NkeyUser{{Nkey: keptPub}, {Nkey: removedPub}}
+	s := RunServer(opts)
+	defer s.Shutdown()
+
+	conn, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", opts.Port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	br := bufio.NewReader(conn)
+	if _, err := br.ReadString('\n'); err != nil { // INFO
+		t.Fatal(err)
+	}
+	// Device is between INFO and CONNECT; a different device is revoked.
+	next := opts.Clone()
+	next.Nkeys = []*NkeyUser{{Nkey: keptPub}}
+	if err := s.ReloadOptions(next); err != nil {
+		t.Fatal(err)
+	}
+	conn.SetReadDeadline(time.Now().Add(time.Second))
+	if line, err := br.ReadString('\n'); err == nil {
+		t.Fatalf("handshaking client with kept nkey was sent %q by the reload", line)
 	}
 }

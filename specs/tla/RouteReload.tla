@@ -21,7 +21,9 @@
 \* Abstractions: a single URL; dial success/failure is nondeterministic; the
 \* reconnect timer is one "sleep" step; TLS handshake + INFO exchange is the
 \* "pending" phase; route pooling, per-account routes, compression, gossip and
-\* implicit routes are omitted; duplicate-route resolution just drops the new
+\* implicit routes are omitted (note: each explicit URL also gets a pinned
+\* $SYS per-account solicitor, route.go solicitRoutes, which doubles goroutine
+\* counts in the Go test); duplicate-route resolution just drops the new
 \* conn. Reloads come from a fixed finite script Ops.
 EXTENDS Naturals, Sequences, FiniteSets
 
