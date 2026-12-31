@@ -6516,3 +6516,38 @@ func TestRouteAddressListTLSName(t *testing.T) {
 		})
 	}
 }
+
+func TestRouteInboundCacheSeesNewSubscription(t *testing.T) {
+	sub := &subscription{subject: []byte("foo"), sid: []byte("1")}
+	for i := 0; i < 20000; i++ {
+		acc := NewAccount("A")
+		acc.sl = NewSublistWithCache()
+		c := &client{
+			kind:  ROUTER,
+			route: &route{accName: []byte("A")},
+			acc:   acc,
+			in:    readCache{pacache: make(map[string]*perAccountCache)},
+		}
+		c.pa.subject = []byte("foo")
+		c.pa.pacache = []byte("A foo")
+
+		inserted := make(chan struct{})
+		go func() {
+			acc.sl.Insert(sub)
+			close(inserted)
+		}()
+	spin:
+		for {
+			select {
+			case <-inserted:
+				break spin
+			default:
+				c.getAccAndResultFromCache()
+			}
+		}
+		_, r := c.getAccAndResultFromCache()
+		if len(r.psubs) != 1 {
+			t.Fatalf("iteration %d: cached result misses the subscription inserted before the lookup", i)
+		}
+	}
+}
