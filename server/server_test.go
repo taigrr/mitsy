@@ -2747,3 +2747,36 @@ func TestBuildinfoFormatRevision(t *testing.T) {
 		})
 	}
 }
+
+func TestServerNotReadyForConnectionsWhileShuttingDown(t *testing.T) {
+	s := RunServer(DefaultOptions())
+	nc := natsConnect(t, s.ClientURL())
+	defer nc.Close()
+
+	var c *client
+	checkFor(t, time.Second, 10*time.Millisecond, func() error {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		for _, cl := range s.clients {
+			c = cl
+		}
+		if c == nil {
+			return fmt.Errorf("no client yet")
+		}
+		return nil
+	})
+
+	// Holding the client lock stalls Shutdown before it closes the listeners.
+	c.mu.Lock()
+	go s.Shutdown()
+	checkFor(t, time.Second, time.Millisecond, func() error {
+		if !s.isShuttingDown() {
+			return fmt.Errorf("not shutting down yet")
+		}
+		return nil
+	})
+	err := s.readyForConnections(10 * time.Millisecond)
+	c.mu.Unlock()
+	s.WaitForShutdown()
+	require_Error(t, err, ErrServerNotRunning)
+}
