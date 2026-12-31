@@ -2747,3 +2747,35 @@ func TestBuildinfoFormatRevision(t *testing.T) {
 		})
 	}
 }
+
+func TestServerAcceptLoopNoListenerAfterShutdownStarted(t *testing.T) {
+	opts := DefaultOptions()
+	s, err := NewServer(opts)
+	require_NoError(t, err)
+
+	s.mu.Lock()
+	clr := make(chan struct{})
+	go s.AcceptLoop(clr)
+	checkFor(t, time.Second, 5*time.Millisecond, func() error {
+		buf := make([]byte, 1<<20)
+		buf = buf[:runtime.Stack(buf, true)]
+		for _, g := range strings.Split(string(buf), "\n\n") {
+			if strings.Contains(g, "server.(*Server).AcceptLoop(") && strings.Contains(g, "sync.(*Mutex).Lock") {
+				return nil
+			}
+		}
+		return fmt.Errorf("AcceptLoop not waiting on the server lock yet")
+	})
+	// Shutdown sets this flag before it takes the server lock.
+	s.shutdown.Store(true)
+	s.mu.Unlock()
+
+	require_ChanRead(t, clr, time.Second)
+	s.mu.Lock()
+	l := s.listener
+	s.mu.Unlock()
+	if l != nil {
+		l.Close()
+	}
+	require_True(t, l == nil)
+}

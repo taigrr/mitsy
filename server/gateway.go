@@ -502,6 +502,12 @@ func (s *Server) startGatewayAcceptLoop() {
 	}
 
 	s.mu.Lock()
+	// Shutdown may have started since the check above. If so, it may have
+	// already closed the listeners, so do not open one it would not close.
+	if s.isShuttingDown() {
+		s.mu.Unlock()
+		return
+	}
 	hp := net.JoinHostPort(opts.Gateway.Host, strconv.Itoa(port))
 	l, e := natsListen("tcp", hp)
 	s.gatewayListenerErr = e

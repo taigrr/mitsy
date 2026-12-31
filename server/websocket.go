@@ -1289,6 +1289,12 @@ func (s *Server) startWebsocketServer() {
 	// avoid the possibility of it being "intercepted".
 
 	s.mu.Lock()
+	// Shutdown may have started since the check above. If so, it may have
+	// already closed the listeners, so do not open one it would not close.
+	if s.isShuttingDown() {
+		s.mu.Unlock()
+		return
+	}
 	// Do not check o.NoTLS here. If a TLS configuration is available, use it,
 	// regardless of NoTLS. If we don't have a TLS config, it means that the
 	// user has configured NoTLS because otherwise the server would have failed

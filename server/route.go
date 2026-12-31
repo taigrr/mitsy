@@ -2806,6 +2806,12 @@ func (s *Server) startRouteAcceptLoop() {
 	clusterName := s.ClusterName()
 
 	s.mu.Lock()
+	// Shutdown may have started since the check above. If so, it may have
+	// already closed the listeners, so do not open one it would not close.
+	if s.isShuttingDown() {
+		s.mu.Unlock()
+		return
+	}
 	s.Noticef("Cluster name is %s", clusterName)
 	if s.isClusterNameDynamic() {
 		s.Warnf("Cluster name was dynamically generated, consider setting one")
