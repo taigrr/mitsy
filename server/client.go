@@ -2390,6 +2390,7 @@ func (c *client) processConnect(arg []byte) error {
 	}
 	kind := c.kind
 	srv := c.srv
+	var authReloadGen uint64
 
 	// Moved unmarshalling of clients' Options under the lock.
 	// The client has already been added to the server map, so it is possible
@@ -2404,6 +2405,9 @@ func (c *client) processConnect(arg []byte) error {
 	// server now knows which protocol this client supports.
 	firstConnect := !c.flags.isSet(connectReceived)
 	c.flags.set(connectReceived)
+	if kind == CLIENT {
+		c.flags.clear(connectProcessFinished)
+	}
 	// Capture these under lock
 	c.echo = c.opts.Echo
 	proto := c.opts.Protocol
@@ -2463,6 +2467,8 @@ func (c *client) processConnect(arg []byte) error {
 			c.in.results = nil
 			c.clearAccountSubs(false)
 		}
+
+		authReloadGen = srv.authReloadGen.Load()
 
 		// Check for Auth
 		if ok := srv.checkAuthentication(c); !ok {
@@ -2565,6 +2571,18 @@ func (c *client) processConnect(arg []byte) error {
 			c.sendErr(ErrNoRespondersRequiresHeaders.Error())
 			c.closeConnection(NoRespondersRequiresHeaders)
 			return ErrNoRespondersRequiresHeaders
+		}
+		if srv != nil {
+			c.mu.Lock()
+			c.flags.set(connectProcessFinished)
+			c.mu.Unlock()
+			// An authorization reload that ran while we were authenticating
+			// skipped this client, so check it against the new configuration.
+			if srv.authReloadGen.Load() != authReloadGen {
+				if err := c.recheckAuthAfterReload(); err != nil {
+					return err
+				}
+			}
 		}
 		if verbose {
 			c.sendOK()
@@ -6529,6 +6547,34 @@ func (c *client) kindString() string {
 }
 
 // isAuthorizedByCallout returns true if the auth callout authorized this client.
+// isConnectFinished returns false for a client connection that is still
+// processing its CONNECT, which an authorization reload must not inspect.
+func (c *client) isConnectFinished() bool {
+	if c.kind != CLIENT || c.isMqtt() {
+		return true
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.flags.isSet(connectProcessFinished)
+}
+
+// recheckAuthAfterReload does for a client that finished CONNECT during an
+// authorization reload what the reload did for the other clients.
+func (c *client) recheckAuthAfterReload() error {
+	s := c.srv
+	if s.trustedKeys == nil && c.isAuthorizedByCallout() {
+		// The reload may have required a fresh callout decision.
+		c.closeConnection(ClientClosed)
+		return ErrConnectionClosed
+	}
+	if !s.isClientAuthorizedWithReload(c, true) {
+		c.authViolation()
+		return ErrAuthentication
+	}
+	c.swapAccountAfterReload()
+	return nil
+}
+
 func (c *client) isAuthorizedByCallout() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
