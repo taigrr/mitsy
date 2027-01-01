@@ -4827,6 +4827,9 @@ func (s *Server) readyForConnections(d time.Duration) error {
 
 	end := time.Now().Add(d)
 	for time.Now().Before(end) {
+		if s.isShuttingDown() {
+			return fmt.Errorf("failed to be ready for connections after %s: %w", d, ErrServerNotRunning)
+		}
 		s.mu.RLock()
 		chk["server"] = info{ok: s.listener != nil || opts.DontListen, err: s.listenerErr}
 		chk["route"] = info{ok: (opts.Cluster.Port == 0 || s.routeListener != nil), err: s.routeListenerErr}
