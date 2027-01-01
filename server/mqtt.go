@@ -562,6 +562,12 @@ func (s *Server) startMQTT() {
 	}
 	hp := net.JoinHostPort(o.Host, strconv.Itoa(port))
 	s.mu.Lock()
+	// Shutdown may have started since the check above. If so, it may have
+	// already closed the listeners, so do not open one it would not close.
+	if s.isShuttingDown() {
+		s.mu.Unlock()
+		return
+	}
 	s.mqtt.sessmgr.sessions = make(map[string]*mqttAccountSessionManager)
 	hl, err = natsListen("tcp", hp)
 	s.mqtt.listenerErr = err

@@ -3616,6 +3616,12 @@ func (s *Server) AcceptLoop(clr chan struct{}) {
 
 	// Setup state that can enable shutdown
 	s.mu.Lock()
+	// Shutdown may have started since the check above. If so, it may have
+	// already closed the listeners, so do not open one it would not close.
+	if s.isShuttingDown() {
+		s.mu.Unlock()
+		return
+	}
 	hp := net.JoinHostPort(opts.Host, strconv.Itoa(opts.Port))
 	l, e := s.getServerListener(hp)
 	s.listenerErr = e
