@@ -10867,3 +10867,91 @@ func TestLookupExpiredAccountNotRevivedBySameClaimShortcut(t *testing.T) {
 	_, err = s.LookupAccount(expAccPub)
 	require_Error(t, err, ErrAccountExpired)
 }
+
+func TestConfigReloadKeepsClientsThatHaveNotSentConnect(t *testing.T) {
+	kept, _ := nkeys.CreateUser()
+	keptPub, _ := kept.PublicKey()
+	removed, _ := nkeys.CreateUser()
+	removedPub, _ := removed.PublicKey()
+	opts := DefaultOptions()
+	opts.Nkeys = []*NkeyUser{{Nkey: keptPub}, {Nkey: removedPub}}
+	s := RunServer(opts)
+	defer s.Shutdown()
+
+	conn, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", opts.Port))
+	require_NoError(t, err)
+	defer conn.Close()
+	br := bufio.NewReader(conn)
+	_, err = br.ReadString('\n')
+	require_NoError(t, err)
+
+	next := opts.Clone()
+	next.Nkeys = []*NkeyUser{{Nkey: keptPub}}
+	require_NoError(t, s.ReloadOptions(next))
+
+	conn.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
+	line, err := br.ReadString('\n')
+	require_Error(t, err)
+	require_Equal(t, line, _EMPTY_)
+}
+
+func TestConfigReloadAuthorizationDuringConnect(t *testing.T) {
+	removed, _ := nkeys.CreateUser()
+	removedPub, _ := removed.PublicKey()
+	kept, _ := nkeys.CreateUser()
+	keptPub, _ := kept.PublicKey()
+	opts := DefaultOptions()
+	opts.Nkeys = []*NkeyUser{{Nkey: removedPub}, {Nkey: keptPub}}
+	s := RunServer(opts)
+	defer s.Shutdown()
+
+	var (
+		wg    sync.WaitGroup
+		mu    sync.Mutex
+		conns []*nats.Conn
+	)
+	stop := make(chan struct{})
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				nc, err := nats.Connect(s.ClientURL(), nats.Nkey(removedPub, removed.Sign), nats.NoReconnect())
+				if err != nil {
+					continue
+				}
+				mu.Lock()
+				conns = append(conns, nc)
+				mu.Unlock()
+			}
+		}()
+	}
+	defer func() {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, nc := range conns {
+			nc.Close()
+		}
+	}()
+
+	without := opts.Clone()
+	without.Nkeys = []*NkeyUser{{Nkey: keptPub}}
+	for i := 0; i < 200; i++ {
+		require_NoError(t, s.ReloadOptions(opts.Clone()))
+		require_NoError(t, s.ReloadOptions(without))
+	}
+	close(stop)
+	wg.Wait()
+
+	checkFor(t, 2*time.Second, 10*time.Millisecond, func() error {
+		if n := s.NumClients(); n != 0 {
+			return fmt.Errorf("%d client(s) with the removed nkey still connected", n)
+		}
+		return nil
+	})
+}

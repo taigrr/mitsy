@@ -3101,9 +3101,16 @@ func (s *Server) reloadAuthorization(closeCallouts bool) {
 		routes    = routesa[:0]
 	)
 
+	// Clients that are still processing CONNECT notice this and check
+	// themselves against the new configuration once they are done.
+	s.authReloadGen.Add(1)
+
 	// Gather clients that changed accounts or need a fresh callout decision.
 	// We will close them and they will reconnect, doing the right thing.
 	for _, client := range s.clients {
+		if !client.isConnectFinished() {
+			continue
+		}
 		if s.clientHasMovedToDifferentAccount(client) {
 			cclients = append(cclients, client)
 		} else if closeCallouts && client.isAuthorizedByCallout() {

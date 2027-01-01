@@ -197,6 +197,7 @@ type Server struct {
 	jsAckV2             atomic.Bool // Cached js_ack_fc_v2 flag, read on every delivery.
 	running             atomic.Bool
 	shutdown            atomic.Bool
+	authReloadGen       atomic.Uint64 // Bumped by every authorization reload
 	listener            net.Listener
 	listenerErr         error
 	gacc                *Account
