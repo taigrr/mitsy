@@ -6963,6 +6963,10 @@ func (c *client) getAccAndResultFromCache() (*Account, *SublistResult) {
 		}
 		sl := acc.sl
 
+		// Load the genid before matching. A sub inserted after this load bumps
+		// genid, so a result that misses it is not kept as current.
+		genid := atomic.LoadUint64(&sl.genid)
+
 		// Match against the account sublist.
 		r = sl.MatchBytes(c.pa.subject)
 
@@ -6989,7 +6993,7 @@ func (c *client) getAccAndResultFromCache() (*Account, *SublistResult) {
 		}
 		pac.acc = acc
 		pac.results = r
-		pac.genid = atomic.LoadUint64(&sl.genid)
+		pac.genid = genid
 
 		// Store in our cache,make sure to do so after we prune.
 		c.in.pacache[string(c.pa.pacache)] = pac
